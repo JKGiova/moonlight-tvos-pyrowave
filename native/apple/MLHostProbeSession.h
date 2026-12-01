@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, nullable) NSData *body;
 @property(nonatomic, nullable) NSHTTPURLResponse *response;
 @property(nonatomic, nullable) NSError *error;
+@property(nonatomic, nullable) NSString *remoteAddress;
 @property(nonatomic) uint64_t receivedBytes;
 @property(nonatomic) NSTimeInterval duration;
 @end
@@ -15,8 +16,14 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MLHostProbeSession : NSObject <NSURLSessionDataDelegate>
 - (instancetype)initWithAuthenticationDelegate:(id<NSURLSessionDelegate>)delegate
                                  configuration:(NSURLSessionConfiguration *)configuration;
+- (instancetype)initWithAuthenticationDelegate:(id<NSURLSessionDelegate>)delegate
+                                 configuration:(NSURLSessionConfiguration *)configuration
+                               maximumDuration:(NSTimeInterval)duration;
 - (BOOL)request:(NSURLRequest *)request maximumBytes:(uint64_t)maximumBytes
      retainBody:(BOOL)retainBody completion:(void (^)(MLHostProbeResult *))completion;
+- (BOOL)request:(NSURLRequest *)request maximumBytes:(uint64_t)maximumBytes retainBody:(BOOL)retainBody
+        headers:(nullable void (^)(NSHTTPURLResponse *))headers
+     completion:(void (^)(MLHostProbeResult *))completion;
 - (void)cancelRequest;
 // Completion follows URLSession invalidation: no task/delegate remains active.
 - (void)stopWithCompletion:(nullable void (^)(void))completion;

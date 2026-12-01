@@ -4,6 +4,16 @@
 #import "MLHostProbeSession.h"
 #import "MLHostNetworkMonitor.h"
 #import "MLHostMonitorBarrier.h"
+#import "MLHostNetworkTest.h"
+#import "MLHostUDPTrial.h"
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+@interface MLHostNetworkTest (Fixture)
+- (instancetype)initWithHost:(TemporaryHost *)host configuration:(NSURLSessionConfiguration *)configuration update:(void (^)(void))update;
+@end
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -66,9 +76,12 @@ static void until(BOOL (^condition)(void), const char *message) {
         if ([path isEqualToString:@"/serverinfo"]) {
             if ([mode isEqualToString:@"auth"]) { [self respondStatus:403 data:nil declared:@0 finish:YES]; return; }
             if ([mode isEqualToString:@"service-down"]) { [self respondStatus:503 data:nil declared:@0 finish:YES]; return; }
-            NSString *uuid = [mode isEqualToString:@"wrong-host"] ? @"different-fixture" : fixtureUUID;
+            BOOL generic = [mode hasPrefix:@"generic-"];
+            NSString *uuid = [mode hasSuffix:@"wrong-host"] ? @"different-fixture" : fixtureUUID;
             BOOL bulk = [mode hasPrefix:@"bulk"];
-            NSString *xml = [NSString stringWithFormat:@"<root status_code=\"200\"><uniqueid>%@</uniqueid><HttpsPort>47984</HttpsPort><PairStatus>1</PairStatus><currentgame>0</currentgame>%@</root>", uuid,
+            NSString *xml = [NSString stringWithFormat:@"<root status_code=\"200\"><uniqueid>%@</uniqueid><HttpsPort>47984</HttpsPort><PairStatus>%d</PairStatus><currentgame>%d</currentgame>%@</root>", uuid,
+                ![mode isEqualToString:@"generic-unpaired"], [mode isEqualToString:@"generic-active"],
+                generic ? @"<BandwidthProbeVersion>1</BandwidthProbeVersion>" :
                 bulk ? @"<PyroWaveBandwidthProbeBytes>33554432</PyroWaveBandwidthProbeBytes>" : @""];
             NSData *data = [xml dataUsingEncoding:NSUTF8StringEncoding];
             [self respondStatus:200 data:data declared:@(data.length) finish:YES];
@@ -85,6 +98,18 @@ static void until(BOOL (^condition)(void), const char *message) {
             NSData *chunk = [NSData dataWithBytesNoCopy:calloc(1, 1024 * 1024) length:1024 * 1024 freeWhenDone:YES];
             unsigned chunks = [scenario isEqualToString:@"bulk-partial"] ? 16 : 32;
             for (unsigned i = 0; i < chunks && !self.loadingStopped; ++i) [self.client URLProtocol:self didLoadData:chunk];
+            [self.client URLProtocolDidFinishLoading:self];
+        } else if ([path isEqualToString:@"/bandwidth-probe"]) {
+            ++bulkRequests;
+            check([self.request.URL.query containsString:@"bytes=4194304"], "generic probe asks for the bounded maximum");
+            if ([mode isEqualToString:@"generic-quota"]) { [self respondStatus:429 data:nil declared:nil finish:YES]; return; }
+            if ([mode isEqualToString:@"generic-busy"]) { [self respondStatus:409 data:nil declared:nil finish:YES]; return; }
+            [self respondStatus:200 data:nil declared:nil finish:NO];
+            if ([mode isEqualToString:@"generic-pending"]) return;
+            NSUInteger size = [mode isEqualToString:@"generic-short"] ? 4194303 :
+                              [mode isEqualToString:@"generic-long"] ? 4194305 : 4194304;
+            NSData *data = [NSMutableData dataWithLength:size];
+            [self.client URLProtocol:self didLoadData:data];
             [self.client URLProtocolDidFinishLoading:self];
         } else if ([path isEqualToString:@"/hang"]) {
             // No headers or body: only the production hard deadline can end it.
@@ -154,8 +179,78 @@ static void stopMonitor(MLHostNetworkMonitor *monitor) {
     [monitor stopWithCompletion:^{ ++done; }];
     until(^BOOL { return done == 2; }, "repeated monitor cancellation completes each waiter once");
 }
+static void checkSelectedHostDownloads(void) {
+    for (NSString *mode in @[@"generic-normal", @"bulk-normal", @"generic-short", @"generic-long", @"generic-pending",
+                             @"generic-quota", @"generic-busy", @"generic-active", @"generic-wrong-host", @"generic-unpaired", @"normal"]) {
+        scenario = mode;
+        requestedHosts = [NSMutableArray array];
+        requests = bulkRequests = 0;
+        __block unsigned updates = 0;
+        MLHostNetworkTest *test = [[MLHostNetworkTest alloc] initWithHost:host(YES) configuration:configuration() update:^{ ++updates; }];
+        [test start];
+        if ([mode isEqualToString:@"generic-pending"]) {
+            until(^BOOL { return bulkRequests == 1; }, "download starts before cancellation");
+        } else {
+            until(^BOOL { return updates && ![test.downloadStatus isEqualToString:@"Testing…"]; }, "selected-host test publishes a final state");
+            BOOL success = [mode isEqualToString:@"generic-normal"] || [mode isEqualToString:@"bulk-normal"];
+            check([test.downloadStatus hasSuffix:@" Mbps"] == success, "only an exact complete successful download yields throughput");
+            BOOL denied = [@[@"generic-active", @"generic-wrong-host", @"generic-unpaired", @"normal"] containsObject:mode];
+            check(bulkRequests == (denied ? 0u : 1u), "only a matching idle paired advertisement starts one bulk request");
+        }
+        const unsigned beforeStop = updates;
+        __block BOOL stopped = NO;
+        [test stopWithCompletion:^{ stopped = YES; }];
+        until(^BOOL { return stopped; }, "selected-host HTTPS transport drains");
+        check(updates == beforeStop, "cancellation never publishes a late result");
+    }
+}
+
+static void checkUDPReceiver(BOOL handshake) {
+    int sender = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    check(sender >= 0, "UDP test host socket opens");
+    sockaddr_in peer = {};
+    peer.sin_len = sizeof peer; peer.sin_family = AF_INET;
+    peer.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    check(bind(sender, (sockaddr *)&peer, sizeof peer) == 0, "UDP test host binds loopback");
+    socklen_t addressLength = sizeof peer;
+    check(getsockname(sender, (sockaddr *)&peer, &addressLength) == 0, "UDP test host learns port");
+    MLHostUDPTrial *trial = [[MLHostUDPTrial alloc] initWithNumericAddress:@"127.0.0.1" kbps:5000 handshake:handshake];
+    check(trial != nil && trial.port > 0, "production UDP receiver binds");
+    if (handshake) {
+        [trial beginHandshakeAtPort:ntohs(peer.sin_port)];
+        pollfd waiting = {sender, POLLIN, 0};
+        check(poll(&waiting, 1, 1000) == 1, "handshake reaches the announced peer");
+        char token[33] = {};
+        check(recv(sender, token, sizeof token, 0) == 32 && !strcmp(token, trial.token.UTF8String), "handshake uses the trial token");
+    }
+    sockaddr_in destination = peer;
+    destination.sin_port = htons(trial.port);
+    char data[1440] = {};
+    memcpy(data, trial.token.UTF8String, 32);
+    for (int i = 0; i < 2; ++i)
+        check(sendto(sender, data, sizeof data, 0, (sockaddr *)&destination, sizeof destination) == (ssize_t)sizeof data,
+              "loopback sends duplicate sequence");
+    close(sender);
+    __block BOOL scored = NO;
+    [trial finishWithSent:819 elapsed:2000 completion:^(host_link::Score score) {
+        check(score.sender_valid && score.loss > 99.87 && score.loss < 99.88, "one accepted sequence; duplicate and missing tail do not inflate delivery");
+        scored = YES;
+    }];
+    until(^BOOL { return scored; }, "receiver closes and scores after the bounded tail");
+
+    MLHostUDPTrial *cancelled = [[MLHostUDPTrial alloc] initWithNumericAddress:@"127.0.0.1" kbps:5000 handshake:YES];
+    check(cancelled != nil, "second UDP receiver binds");
+    [cancelled beginHandshakeAtPort:ntohs(peer.sin_port)];
+    [cancelled finishWithSent:819 elapsed:2000 completion:^(host_link::Score score) { check(NO, "cancelled score must not publish"); }];
+    __block BOOL stopped = NO;
+    [cancelled stopWithCompletion:^{ stopped = YES; }];
+    until(^BOOL { return stopped; }, "UDP cancellation drains without waiting for handshake or tail");
+}
 int main() { @autoreleasepool {
     checkHistoricalStops();
+    checkSelectedHostDownloads();
+    checkUDPReceiver(NO);
+    checkUDPReceiver(YES);
     scenario = @"normal";
     HttpManager *auth = [[HttpManager alloc] initWithAddress:@"127.0.0.1" httpsPort:0 serverCert:nil];
     for (NSString *path in @[@"/small", @"/oversize", @"/overflow", @"/hang"]) {

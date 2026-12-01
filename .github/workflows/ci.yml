@@ -59,9 +59,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: git submodule update --init third_party/pyrowave
       - run: python3 tools/build_engine.py
-      - name: Exercise host dashboard transport, state transitions and cancellation
+      - name: Exercise host network probes, dashboard state and cancellation
         run: |
-          xcrun clang++ -x objective-c++ -std=c++17 -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-omit-frame-pointer -I tests/host_support -I native/apple -I native/client tests/host_network_tests.mm tests/host_support/HostFixtures.mm native/apple/MLHostProbeSession.m native/apple/MLHostMonitorBarrier.m native/apple/MLHostNetworkMonitor.mm -framework Foundation -framework Network -o build/metal/host-network-tests
+          xcrun clang++ -x objective-c++ -std=c++17 -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-omit-frame-pointer -I tests/host_support -I native/apple -I native/client tests/host_network_tests.mm tests/host_support/HostFixtures.mm native/apple/MLHostProbeSession.m native/apple/MLHostMonitorBarrier.m native/apple/MLHostNetworkMonitor.mm native/apple/MLHostNetworkTest.mm native/apple/MLHostUDPTrial.mm -framework Foundation -framework Network -framework Security -o build/metal/host-network-tests
           build/metal/host-network-tests
       - name: Check real DNS and ICMP loopback, deadline and cancellation
         run: |

@@ -1,0 +1,248 @@
+--- a/Limelight/ViewControllers/MainFrameViewController.m
++++ b/Limelight/ViewControllers/MainFrameViewController.m
+@@ -34,6 +34,7 @@
+ #import "SettingsViewController.h"
+ #else
+ #import <sys/utsname.h>
++#import "MLHostNetworkTest.h"
+ #endif
+ 
+ #import <VideoToolbox/VideoToolbox.h>
+@@ -58,6 +59,13 @@
+     bool _background;
+ #if TARGET_OS_TV
+     UITapGestureRecognizer* _menuRecognizer;
++    MLHostNetworkTest *_hostNetworkTest;
++    MLHostMonitorBarrier *_hostNetworkBarrier;
++    UIBarButtonItem *_hostNetworkButton;
++    __weak UIAlertController *_hostNetworkAlert;
++    __weak UIAlertAction *_hostUDPAction;
++    NSUInteger _hostNetworkEpoch;
++    BOOL _hostNetworkLaunching;
+ #endif
+ }
+ static NSMutableSet* hostList;
+@@ -204,6 +212,9 @@
+                 }
+                 
+                 [self updateAppsForHost:host];
++#if TARGET_OS_TV
++                [self startSelectedHostNetworkTest];
++#endif
+                 [self->_appManager stopRetrieving];
+                 [self->_appManager retrieveAssetsFromHost:host];
+                 [self hideLoadingFrame: nil];
+@@ -292,6 +303,7 @@
+ 
+ - (void)showHostSelectionView {
+ #if TARGET_OS_TV
++    [self leaveHostNetworkTest];
+     // Remove the menu button intercept to allow the app to exit
+     // when at the host selection view.
+     [self.navigationController.view removeGestureRecognizer:_menuRecognizer];
+@@ -338,6 +350,9 @@
+         return;
+     }
+     
++#if TARGET_OS_TV
++    if (host != _selectedHost || view != nil) [self leaveHostNetworkTest];
++#endif
+     Log(LOG_D, @"Clicked host: %@", host.name);
+     _selectedHost = host;
+     [self updateTitle];
+@@ -419,11 +434,29 @@
+                 }
+                 // Only pair when this was the result of explicit user action
+                 else if (view != nil) {
++#if TARGET_OS_TV
++                    dispatch_async(dispatch_get_main_queue(), ^{
++                        if (host != self->_selectedHost || self->_background) return;
++                        [self leaveHostNetworkTest];
++                        NSUInteger epoch = self->_hostNetworkEpoch;
++                        [self drainHostNetworkTest:^{
++                            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
++                                [self->_discMan stopDiscoveryBlocking];
++                                dispatch_async(dispatch_get_main_queue(), ^{
++                                    if (epoch != self->_hostNetworkEpoch || self->_background || host != self->_selectedHost) return;
++                                    PairManager *pairing = [[PairManager alloc] initWithManager:hMan clientCert:self->_clientCert callback:self];
++                                    [self->_opQueue addOperation:pairing];
++                                });
++                            });
++                        }];
++                    });
++#else
+                     Log(LOG_I, @"Trying to pair");
+                     // Polling the server while pairing causes the server to screw up
+                     [self->_discMan stopDiscoveryBlocking];
+                     PairManager* pMan = [[PairManager alloc] initWithManager:hMan clientCert:self->_clientCert callback:self];
+                     [self->_opQueue addOperation:pMan];
++#endif
+                 }
+                 else {
+                     // Not user action, so just return to host screen
+@@ -438,6 +471,85 @@
+     }];
+ }
+ 
++#if TARGET_OS_TV
++- (void)refreshHostNetworkAlert {
++    _hostNetworkAlert.message = [NSString stringWithFormat:@"HTTPS download: %@\nUDP link: %@",
++        _hostNetworkTest.downloadStatus, _hostNetworkTest.udpStatus];
++    _hostUDPAction.enabled = _hostNetworkTest.canTestUDP;
++}
++
++- (void)showHostNetworkTest:(id)sender {
++    if (!_hostNetworkTest || _hostNetworkLaunching) return;
++    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Host Network Test"
++                                     message:nil preferredStyle:UIAlertControllerStyleAlert];
++    __weak MainFrameViewController *weakSelf = self;
++    UIAlertAction *udp = [UIAlertAction actionWithTitle:@"Test UDP Link" style:UIAlertActionStyleDefault
++        handler:^(UIAlertAction *action) {
++            MainFrameViewController *owner = weakSelf;
++            if (!owner || !owner->_hostNetworkTest.canTestUDP) return;
++            TemporarySettings *settings = [[[DataManager alloc] init] getSettings];
++            [owner->_hostNetworkTest testUDPAtKbps:(unsigned)MAX(0, settings.bitrate.intValue)];
++        }];
++    [alert addAction:udp];
++    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
++    _hostNetworkAlert = alert;
++    _hostUDPAction = udp;
++    [self refreshHostNetworkAlert];
++    [self presentViewController:alert animated:YES completion:nil];
++}
++
++- (void)startSelectedHostNetworkTest {
++    if (_hostNetworkTest || _hostNetworkLaunching || _background ||
++        UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
++        _selectedHost.pairState != PairStatePaired || !self.viewIfLoaded.window) return;
++    NSUInteger epoch = _hostNetworkEpoch;
++    __weak MainFrameViewController *weakSelf = self;
++    [self drainHostNetworkTest:^{
++        MainFrameViewController *owner = weakSelf;
++        if (!owner || epoch != owner->_hostNetworkEpoch || owner->_hostNetworkLaunching ||
++            owner->_hostNetworkTest || owner->_background || !owner.viewIfLoaded.window ||
++            owner->_selectedHost.pairState != PairStatePaired) return;
++        owner->_hostNetworkTest = [[MLHostNetworkTest alloc] initWithHost:owner->_selectedHost update:^{
++            [weakSelf refreshHostNetworkAlert];
++        }];
++        if (!owner->_hostNetworkTest) return;
++        owner.navigationItem.rightBarButtonItems = owner->_settingsButton
++            ? @[owner->_settingsButton, owner->_hostNetworkButton] : @[owner->_hostNetworkButton];
++        [owner->_hostNetworkTest start];
++    }];
++}
++
++- (void)drainHostNetworkTest:(void (^)(void))completion {
++    if (!_hostNetworkBarrier) _hostNetworkBarrier = [MLHostMonitorBarrier new];
++    MLHostNetworkTest *test = _hostNetworkTest;
++    _hostNetworkTest = nil;
++    [_hostNetworkBarrier stopMonitor:test completion:completion];
++}
++
++- (void)leaveHostNetworkTest {
++    ++_hostNetworkEpoch;
++    _hostNetworkLaunching = NO;
++    if (_hostNetworkAlert.presentingViewController) [_hostNetworkAlert dismissViewControllerAnimated:NO completion:nil];
++    self.navigationItem.rightBarButtonItems = _settingsButton ? @[_settingsButton] : nil;
++    [self drainHostNetworkTest:nil];
++}
++
++- (void)performSegueWithIdentifier:(NSString *)identifier sender:(id)sender {
++    if (![identifier isEqualToString:@"createStreamFrame"]) {
++        [super performSegueWithIdentifier:identifier sender:sender];
++        return;
++    }
++    if (_hostNetworkLaunching) return;
++    _hostNetworkLaunching = YES;
++    NSUInteger epoch = _hostNetworkEpoch;
++    [self drainHostNetworkTest:^{
++        if (epoch != self->_hostNetworkEpoch) return;
++        self->_hostNetworkLaunching = NO;
++        if (!self->_background && self.viewIfLoaded.window) [super performSegueWithIdentifier:identifier sender:sender];
++    }];
++}
++#endif
++
+ - (UIViewController*) activeViewController {
+     UIViewController *topController = [UIApplication sharedApplication].keyWindow.rootViewController;
+ 
+@@ -982,6 +1094,8 @@
+     // The settings button will direct the user into the Settings app on tvOS
+     [_settingsButton setTarget:self];
+     [_settingsButton setAction:@selector(openTvSettings:)];
++    _hostNetworkButton = [[UIBarButtonItem alloc] initWithTitle:@"Network Test" style:UIBarButtonItemStylePlain
++                    target:self action:@selector(showHostNetworkTest:)];
+     
+     // Restore focus on the selected app on view controller pop navigation
+     self.restoresFocusAfterTransition = NO;
+@@ -1124,6 +1238,9 @@
+ -(void)handleEnterBackground
+ {
+     _background = YES;
++#if TARGET_OS_TV
++    [self leaveHostNetworkTest];
++#endif
+     
+     [_discMan stopDiscovery];
+ }
+@@ -1178,6 +1295,9 @@
+ - (void)viewDidDisappear:(BOOL)animated
+ {
+     [super viewDidDisappear:animated];
++#if TARGET_OS_TV
++    [self leaveHostNetworkTest];
++#endif
+     
+     // when discovery stops, we must create a new instance because
+     // you cannot restart an NSOperation when it is finished
+--- a/Moonlight.xcodeproj/project.pbxproj
++++ b/Moonlight.xcodeproj/project.pbxproj
+@@ -141,9 +141,14 @@
+ 		505742440000000000000002 /* pyrowave_common.mm in build */ = {isa = PBXBuildFile; fileRef = 505752540000000000000002 /* pyrowave_common.mm */; };
+ 		505742440000000000000003 /* pyrowave_decoder.mm in build */ = {isa = PBXBuildFile; fileRef = 505752540000000000000003 /* pyrowave_decoder.mm */; };
+ 		505742440000000000000004 /* pyrowave_bitstream.cpp in build */ = {isa = PBXBuildFile; fileRef = 505752540000000000000004 /* pyrowave_bitstream.cpp */; };
++		484C54420000000000000001 /* MLHostProbeSession.m in Sources */ = {isa = PBXBuildFile; fileRef = 484C54460000000000000001 /* MLHostProbeSession.m */; };
++		484C54420000000000000002 /* MLHostNetworkTest.mm in Sources */ = {isa = PBXBuildFile; fileRef = 484C54460000000000000002 /* MLHostNetworkTest.mm */; };
++		484C54420000000000000003 /* MLHostUDPTrial.mm in Sources */ = {isa = PBXBuildFile; fileRef = 484C54460000000000000003 /* MLHostUDPTrial.mm */; };
++		484C54420000000000000004 /* MLHostMonitorBarrier.m in Sources */ = {isa = PBXBuildFile; fileRef = 484C54460000000000000004 /* MLHostMonitorBarrier.m */; };
+ 		505742440000000000000005 /* Metal.framework in build */ = {isa = PBXBuildFile; fileRef = 505752540000000000000005 /* Metal.framework */; };
+ 		505742440000000000000006 /* QuartzCore.framework in build */ = {isa = PBXBuildFile; fileRef = 505752540000000000000006 /* QuartzCore.framework */; };
+ 		505742440000000000000007 /* IOSurface.framework in build */ = {isa = PBXBuildFile; fileRef = 505752540000000000000007 /* IOSurface.framework */; };
++		484C54420000000000000005 /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 484C54460000000000000005 /* Network.framework */; };
+ /* End PBXBuildFile section */
+ 
+ /* Begin PBXContainerItemProxy section */
+@@ -333,9 +338,14 @@
+ 		505752540000000000000002 /* pyrowave_common.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = "PyroWaveRuntime/metal/pyrowave_common.mm"; sourceTree = SOURCE_ROOT; };
+ 		505752540000000000000003 /* pyrowave_decoder.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = "PyroWaveRuntime/metal/pyrowave_decoder.mm"; sourceTree = SOURCE_ROOT; };
+ 		505752540000000000000004 /* pyrowave_bitstream.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = "PyroWaveRuntime/metal/pyrowave_bitstream.cpp"; sourceTree = SOURCE_ROOT; };
++		484C54460000000000000001 /* MLHostProbeSession.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "PyroWaveRuntime/apple/MLHostProbeSession.m"; sourceTree = SOURCE_ROOT; };
++		484C54460000000000000002 /* MLHostNetworkTest.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = "PyroWaveRuntime/apple/MLHostNetworkTest.mm"; sourceTree = SOURCE_ROOT; };
++		484C54460000000000000003 /* MLHostUDPTrial.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = "PyroWaveRuntime/apple/MLHostUDPTrial.mm"; sourceTree = SOURCE_ROOT; };
++		484C54460000000000000004 /* MLHostMonitorBarrier.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "PyroWaveRuntime/apple/MLHostMonitorBarrier.m"; sourceTree = SOURCE_ROOT; };
+ 		505752540000000000000005 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+ 		505752540000000000000006 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+ 		505752540000000000000007 /* IOSurface.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/IOSurface.framework; sourceTree = SDKROOT; };
++		484C54460000000000000005 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+ /* End PBXFileReference section */
+ 
+ /* Begin PBXFrameworksBuildPhase section */
+@@ -346,6 +356,7 @@
+ 				505742440000000000000005 /* Metal.framework in Frameworks */,
+ 				505742440000000000000006 /* QuartzCore.framework in Frameworks */,
+ 				505742440000000000000007 /* IOSurface.framework in Frameworks */,
++				484C54420000000000000005 /* Network.framework in Frameworks */,
+ 				9865DC30213260B40005B9B9 /* libmoonlight-common-tv.a in Frameworks */,
+ 				9865DC3C2132922E0005B9B9 /* GameController.framework in Frameworks */,
+ 				98882A0D2AF60FA000C5A11C /* libavformat.a in Frameworks */,
+@@ -856,6 +867,10 @@
+ 				505742440000000000000002 /* pyrowave_common.mm in Sources */,
+ 				505742440000000000000003 /* pyrowave_decoder.mm in Sources */,
+ 				505742440000000000000004 /* pyrowave_bitstream.cpp in Sources */,
++				484C54420000000000000001 /* MLHostProbeSession.m in Sources */,
++				484C54420000000000000002 /* MLHostNetworkTest.mm in Sources */,
++				484C54420000000000000003 /* MLHostUDPTrial.mm in Sources */,
++				484C54420000000000000004 /* MLHostMonitorBarrier.m in Sources */,
+ 				9827E7A42514366900F25707 /* HapticContext.m in Sources */,
+ 				9897B6A62212732C00966419 /* Controller.m in Sources */,
+ 				9865DC3E21332D660005B9B9 /* MainFrameViewController.m in Sources */,
