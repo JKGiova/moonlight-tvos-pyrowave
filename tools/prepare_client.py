@@ -191,6 +191,7 @@ def generate_client(destination: Path):
         ('common-c-cleanup.patch', common_c),
         ('common-c-bitrate.patch', common_c),
         ('moonlight-video-profiles.patch', '.'),
+        ('moonlight-host-network-test.patch', '.'),
     ]
     for patch, directory in patches:
         patch_path = ROOT / 'integration/patches' / patch

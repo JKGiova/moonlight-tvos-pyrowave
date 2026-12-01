@@ -12,12 +12,19 @@
     NSMutableData *_body;
     uint64_t _limit;
     NSTimeInterval _started;
+    NSTimeInterval _maximumDuration;
+    void (^_headers)(NSHTTPURLResponse *);
     void (^_completion)(MLHostProbeResult *);
     NSMutableArray<void (^)(void)> *_stopCompletions;
     BOOL _stopped, _invalidated;
 }
 - (instancetype)initWithAuthenticationDelegate:(id<NSURLSessionDelegate>)delegate
                                  configuration:(NSURLSessionConfiguration *)configuration {
+    return [self initWithAuthenticationDelegate:delegate configuration:configuration maximumDuration:2];
+}
+- (instancetype)initWithAuthenticationDelegate:(id<NSURLSessionDelegate>)delegate
+                                 configuration:(NSURLSessionConfiguration *)configuration
+                               maximumDuration:(NSTimeInterval)duration {
     if ((self = [super init])) {
         _authentication = delegate;
         _stopCompletions = [NSMutableArray array];
@@ -25,7 +32,7 @@
         configuration.HTTPCookieStorage = nil;
         configuration.URLCredentialStorage = nil;
         configuration.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-        configuration.timeoutIntervalForResource = 2;
+        _maximumDuration = configuration.timeoutIntervalForResource = duration;
         configuration.HTTPMaximumConnectionsPerHost = 1;
         _session = [NSURLSession sessionWithConfiguration:configuration delegate:self
                                            delegateQueue:NSOperationQueue.mainQueue];
@@ -34,15 +41,20 @@
 }
 - (BOOL)request:(NSURLRequest *)request maximumBytes:(uint64_t)maximumBytes
      retainBody:(BOOL)retainBody completion:(void (^)(MLHostProbeResult *))completion {
+    return [self request:request maximumBytes:maximumBytes retainBody:retainBody headers:nil completion:completion];
+}
+- (BOOL)request:(NSURLRequest *)request maximumBytes:(uint64_t)maximumBytes retainBody:(BOOL)retainBody
+        headers:(void (^)(NSHTTPURLResponse *))headers completion:(void (^)(MLHostProbeResult *))completion {
     NSAssert(NSThread.isMainThread, @"Main-thread lifecycle required");
     if (_stopped || _task || !request.URL || maximumBytes == 0) return NO;
     _result = [MLHostProbeResult new];
     _limit = maximumBytes;
     _body = retainBody ? [NSMutableData data] : nil;
+    _headers = [headers copy];
     _completion = [completion copy];
     _started = NSProcessInfo.processInfo.systemUptime;
     NSMutableURLRequest *bounded = [request mutableCopy];
-    bounded.timeoutInterval = MIN(2, request.timeoutInterval);
+    bounded.timeoutInterval = MIN(_maximumDuration, request.timeoutInterval);
     bounded.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
     [bounded setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
     _task = [_session dataTaskWithRequest:bounded];
@@ -70,6 +82,7 @@
         _result.error = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorDataLengthExceedsMaximum userInfo:nil];
         completionHandler(NSURLSessionResponseCancel); return;
     }
+    if (_headers) _headers(_result.response);
     completionHandler(NSURLSessionResponseAllow);
 }
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
@@ -81,6 +94,12 @@
     _result.receivedBytes += data.length;
     [_body appendData:data];
 }
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didFinishCollectingMetrics:(NSURLSessionTaskMetrics *)metrics {
+    if (task == _task) {
+        NSURLSessionTaskTransactionMetrics *transaction = metrics.transactionMetrics.lastObject;
+        if (!transaction.proxyConnection) _result.remoteAddress = transaction.remoteAddress;
+    }
+}
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
     if (task != _task) return;
     MLHostProbeResult *result = _result;
@@ -88,7 +107,7 @@
     result.error = result.error ?: error;
     result.body = _body;
     void (^completion)(MLHostProbeResult *) = _completion;
-    _task = nil; _completion = nil; _body = nil; _result = nil;
+    _task = nil; _completion = nil; _headers = nil; _body = nil; _result = nil;
     if (!_stopped && completion) completion(result);
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task

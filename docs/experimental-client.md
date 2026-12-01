@@ -9,6 +9,20 @@ Moonlight Pyro adds an experimental PyroWave path to Moonlight TV. The host enco
 3. On the TV, open Moonlight Pyro, select the Vibeshine PC and complete the PIN pairing flow if prompted. Confirm that a standard stream works. The app list uses Moonlight’s standard layout. Stream metrics appear in **Statistics Overlay** after the session starts.
 4. Open the Moonlight Pyro entry in tvOS Settings. Set **Preferred Codec → PyroWave 4:2:0**, turn off HDR, select **720p** and **60 FPS**, and enable **Statistics Overlay**. Return to Moonlight Pyro and start a new stream. On A12, look for **PyroWave metal-portable-apple5**. The app can be launched from the TV Home Screen after installation without Xcode.
 
+## Host network test
+
+Open a paired PC’s app list, then choose **Network Test** in the top bar. When
+the PC is idle, Moonlight measures an HTTPS download using the advertised
+Rubylight bandwidth probe (4 MiB) or Vibepollo PyroWave probe (32 MiB). Unknown
+hosts are not probed. The result is download throughput, not UDP capacity.
+
+On a host that advertises Vibepollo’s UDP calibration protocol, choose
+**Test UDP Link**, then reopen **Network Test** to see progress or the result.
+The test uses up to six short UDP samples and reports a confirmed wire rate,
+loss and p99 timing variation if both final samples pass. This does not change
+your stream bitrate or guarantee the same result under game traffic. Both
+tests stop before launch or resume and never run in an active stream.
+
 ## Codec negotiation
 
 The host must advertise `SCM_PYROWAVE` and exactly one `a=x-ss-pyrowave.bitstream:186f0393` attribute in RTSP DESCRIBE. The client also checks the requested profile and GPU capabilities. If a gate fails, the session negotiates a standard codec. Confirm the codec in the overlay. If the renderer fails after PyroWave negotiation, retry manually with **Preferred Codec → Auto** or **HEVC**.

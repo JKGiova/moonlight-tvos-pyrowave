@@ -12,6 +12,7 @@ The standard generated client uses these patches in order:
 | `common-c-cleanup.patch` | Baseline common-c | Guarded control-thread initializations and platform warning cleanup |
 | `common-c-bitrate.patch` | Baseline common-c | Resolve bitrate Auto after codec negotiation |
 | `moonlight-video-profiles.patch` | Patched app and common-c | Explicit 420/444, 8/10-bit profiles, exact-profile enforcement and HDR metadata forwarding |
+| `moonlight-host-network-test.patch` | Patched tvOS app | Selected-host HTTPS download measurement and on-demand UDP calibration |
 
 `tools/prepare_client.py` applies these to a generated copy below `build/client/`.
 `tools/prepare_metal.py` separately applies `pyrowave-metal-apple5.patch` to the
