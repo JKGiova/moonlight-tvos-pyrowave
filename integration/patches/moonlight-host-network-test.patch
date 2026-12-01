@@ -80,7 +80,7 @@
                  }
                  else {
                      // Not user action, so just return to host screen
-@@ -438,6 +471,85 @@
+@@ -438,6 +471,84 @@
      }];
  }
  
@@ -126,8 +126,7 @@
 +            [weakSelf refreshHostNetworkAlert];
 +        }];
 +        if (!owner->_hostNetworkTest) return;
-+        owner.navigationItem.rightBarButtonItems = owner->_settingsButton
-+            ? @[owner->_settingsButton, owner->_hostNetworkButton] : @[owner->_hostNetworkButton];
++        owner.navigationItem.rightBarButtonItem = owner->_hostNetworkButton;
 +        [owner->_hostNetworkTest start];
 +    }];
 +}
@@ -143,7 +142,7 @@
 +    ++_hostNetworkEpoch;
 +    _hostNetworkLaunching = NO;
 +    if (_hostNetworkAlert.presentingViewController) [_hostNetworkAlert dismissViewControllerAnimated:NO completion:nil];
-+    self.navigationItem.rightBarButtonItems = _settingsButton ? @[_settingsButton] : nil;
++    self.navigationItem.rightBarButtonItem = nil;
 +    [self drainHostNetworkTest:nil];
 +}
 +
@@ -166,7 +165,7 @@
  - (UIViewController*) activeViewController {
      UIViewController *topController = [UIApplication sharedApplication].keyWindow.rootViewController;
  
-@@ -982,6 +1094,8 @@
+@@ -982,6 +1093,8 @@
      // The settings button will direct the user into the Settings app on tvOS
      [_settingsButton setTarget:self];
      [_settingsButton setAction:@selector(openTvSettings:)];
@@ -175,7 +174,7 @@
      
      // Restore focus on the selected app on view controller pop navigation
      self.restoresFocusAfterTransition = NO;
-@@ -1124,6 +1238,9 @@
+@@ -1124,6 +1237,9 @@
  -(void)handleEnterBackground
  {
      _background = YES;
@@ -185,7 +184,7 @@
      
      [_discMan stopDiscovery];
  }
-@@ -1178,6 +1295,9 @@
+@@ -1178,6 +1294,9 @@
  - (void)viewDidDisappear:(BOOL)animated
  {
      [super viewDidDisappear:animated];
